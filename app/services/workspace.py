@@ -9,7 +9,6 @@ from app.constants.messages import (
     DATABASE_CONFLICT,
     USER_NOT_FOUND,
     WORKSPACE_MEMBER_ALREADY_EXISTS,
-    WORKSPACE_MEMBER_INACTIVE,
     WORKSPACE_MEMBER_NOT_FOUND,
     WORKSPACE_NOT_FOUND,
     WORKSPACE_OWNER_PROTECTED,
@@ -20,6 +19,7 @@ from app.core.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from app.core.normalization import normalize_email
 from app.domain.enums import WorkspaceRole
 from app.domain.pagination import PaginatedResult, PaginationParams
 from app.models.user import User
@@ -99,18 +99,40 @@ class SQLAlchemyWorkspaceService:
 
     async def _require_owner(
         self,
-        workspace: Workspace,
+        workspace_id: UUID,
         user_id: UUID,
-    ) -> WorkspaceMember:
-        membership = await self._require_membership(
-            workspace.id,
+    ) -> Workspace:
+        await self._require_membership(
+            workspace_id,
             user_id,
         )
 
-        if workspace.owner_id != user_id or membership.role != WorkspaceRole.OWNER:
+        workspace = await self._get_workspace(workspace_id)
+
+        if workspace.owner_id != user_id:
             raise ForbiddenException(WORKSPACE_OWNER_REQUIRED)
 
-        return membership
+        return workspace
+
+    async def _get_owned_workspace_for_update(
+        self,
+        workspace_id: UUID,
+        user_id: UUID,
+    ) -> Workspace:
+        await self._require_owner(
+            workspace_id,
+            user_id,
+        )
+
+        workspace = await self._get_workspace(
+            workspace_id,
+            for_update=True,
+        )
+
+        if workspace.owner_id != user_id:
+            raise ForbiddenException(WORKSPACE_OWNER_REQUIRED)
+
+        return workspace
 
     async def create_workspace(
         self,
@@ -150,14 +172,12 @@ class SQLAlchemyWorkspaceService:
         workspace_id: UUID,
         user_id: UUID,
     ) -> Workspace:
-        workspace = await self._get_workspace(workspace_id)
-
         await self._require_membership(
-            workspace.id,
+            workspace_id,
             user_id,
         )
 
-        return workspace
+        return await self._get_workspace(workspace_id)
 
     async def update_workspace(
         self,
@@ -167,12 +187,10 @@ class SQLAlchemyWorkspaceService:
         name: str,
     ) -> Workspace:
         async def operation() -> Workspace:
-            workspace = await self._get_workspace(
+            workspace = await self._get_owned_workspace_for_update(
                 workspace_id,
-                for_update=True,
+                user_id,
             )
-
-            await self._require_owner(workspace, user_id)
 
             workspace.name = name
 
@@ -186,12 +204,10 @@ class SQLAlchemyWorkspaceService:
         user_id: UUID,
     ) -> None:
         async def operation() -> None:
-            workspace = await self._get_workspace(
+            workspace = await self._get_owned_workspace_for_update(
                 workspace_id,
-                for_update=True,
+                user_id,
             )
-
-            await self._require_owner(workspace, user_id)
 
             await self.workspace_repository.delete(workspace)
 
@@ -204,12 +220,12 @@ class SQLAlchemyWorkspaceService:
         *,
         pagination: PaginationParams,
     ) -> PaginatedResult[tuple[WorkspaceMember, User]]:
-        workspace = await self._get_workspace(workspace_id)
-
         await self._require_membership(
-            workspace.id,
+            workspace_id,
             user_id,
         )
+
+        workspace = await self._get_workspace(workspace_id)
 
         return await self.workspace_repository.paginate_members(
             workspace.id,
@@ -225,13 +241,8 @@ class SQLAlchemyWorkspaceService:
         role: WorkspaceRole,
     ) -> tuple[WorkspaceMember, User]:
         async def operation() -> tuple[WorkspaceMember, User]:
-            workspace = await self._get_workspace(
+            workspace = await self._get_owned_workspace_for_update(
                 workspace_id,
-                for_update=True,
-            )
-
-            await self._require_owner(
-                workspace,
                 current_user_id,
             )
 
@@ -239,14 +250,11 @@ class SQLAlchemyWorkspaceService:
                 raise ConflictException(WORKSPACE_OWNER_PROTECTED)
 
             user = await self.user_repository.get_by_email(
-                email.strip().lower(),
+                normalize_email(email),
             )
 
-            if user is None:
+            if user is None or not user.is_active:
                 raise NotFoundException(USER_NOT_FOUND)
-
-            if not user.is_active:
-                raise ConflictException(WORKSPACE_MEMBER_INACTIVE)
 
             existing_membership = await self.workspace_repository.get_membership(
                 workspace.id,
@@ -275,13 +283,8 @@ class SQLAlchemyWorkspaceService:
         role: WorkspaceRole,
     ) -> tuple[WorkspaceMember, User]:
         async def operation() -> tuple[WorkspaceMember, User]:
-            workspace = await self._get_workspace(
+            workspace = await self._get_owned_workspace_for_update(
                 workspace_id,
-                for_update=True,
-            )
-
-            await self._require_owner(
-                workspace,
                 current_user_id,
             )
 
@@ -291,21 +294,17 @@ class SQLAlchemyWorkspaceService:
             if target_user_id == workspace.owner_id:
                 raise ConflictException(WORKSPACE_OWNER_PROTECTED)
 
-            membership = await self.workspace_repository.get_membership(
-                workspace.id,
-                target_user_id,
+            membership_result = (
+                await self.workspace_repository.get_membership_with_user(
+                    workspace.id,
+                    target_user_id,
+                )
             )
 
-            if membership is None:
+            if membership_result is None:
                 raise NotFoundException(WORKSPACE_MEMBER_NOT_FOUND)
 
-            if membership.role == WorkspaceRole.OWNER:
-                raise ConflictException(WORKSPACE_OWNER_PROTECTED)
-
-            user = await self.user_repository.get_by_id(target_user_id)
-
-            if user is None:
-                raise NotFoundException(USER_NOT_FOUND)
+            membership, user = membership_result
 
             updated_membership = await self.workspace_repository.update_membership_role(
                 membership,
@@ -323,13 +322,8 @@ class SQLAlchemyWorkspaceService:
         target_user_id: UUID,
     ) -> None:
         async def operation() -> None:
-            workspace = await self._get_workspace(
+            workspace = await self._get_owned_workspace_for_update(
                 workspace_id,
-                for_update=True,
-            )
-
-            await self._require_owner(
-                workspace,
                 current_user_id,
             )
 

@@ -5,7 +5,9 @@ from app.dependencies.ids import UserId, WorkspaceId
 from app.dependencies.pagination import PaginationDep
 from app.dependencies.workspace import WorkspaceServiceDep
 from app.domain.pagination import PaginatedResult
+from app.models.user import User
 from app.models.workspace import Workspace
+from app.models.workspace_member import WorkspaceMember
 from app.schemas.workspace import (
     WorkspaceCreate,
     WorkspaceListResponse,
@@ -23,10 +25,27 @@ router = APIRouter(
 )
 
 
+def _to_workspace_member_response(
+    membership: WorkspaceMember,
+    user: User,
+) -> WorkspaceMemberResponse:
+    return WorkspaceMemberResponse(
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=membership.role,
+    )
+
+
 @router.post(
     "",
     response_model=WorkspaceResponse,
     status_code=status.HTTP_201_CREATED,
+    summary="Create a workspace",
+    responses={
+        401: {"description": "Authentication required"},
+        409: {"description": "Database conflict"},
+    },
 )
 async def create_workspace(
     payload: WorkspaceCreate,
@@ -42,6 +61,10 @@ async def create_workspace(
 @router.get(
     "",
     response_model=WorkspaceListResponse,
+    summary="List the current user's workspaces",
+    responses={
+        401: {"description": "Authentication required"},
+    },
 )
 async def list_workspaces(
     current_user: CurrentUser,
@@ -57,6 +80,11 @@ async def list_workspaces(
 @router.get(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
+    summary="Get workspace details",
+    responses={
+        401: {"description": "Authentication required"},
+        404: {"description": "Workspace not found or access denied"},
+    },
 )
 async def get_workspace(
     workspace_id: WorkspaceId,
@@ -72,6 +100,13 @@ async def get_workspace(
 @router.patch(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
+    summary="Update workspace details",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Only the workspace owner can update it"},
+        404: {"description": "Workspace not found or access denied"},
+        409: {"description": "Database conflict"},
+    },
 )
 async def update_workspace(
     workspace_id: WorkspaceId,
@@ -89,6 +124,13 @@ async def update_workspace(
 @router.delete(
     "/{workspace_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a workspace",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Only the workspace owner can delete it"},
+        404: {"description": "Workspace not found or access denied"},
+        409: {"description": "Database conflict"},
+    },
 )
 async def delete_workspace(
     workspace_id: WorkspaceId,
@@ -106,6 +148,11 @@ async def delete_workspace(
 @router.get(
     "/{workspace_id}/members",
     response_model=WorkspaceMemberListResponse,
+    summary="List workspace members",
+    responses={
+        401: {"description": "Authentication required"},
+        404: {"description": "Workspace not found or access denied"},
+    },
 )
 async def list_workspace_members(
     workspace_id: WorkspaceId,
@@ -121,12 +168,7 @@ async def list_workspace_members(
 
     return WorkspaceMemberListResponse(
         items=[
-            WorkspaceMemberResponse(
-                user_id=user.id,
-                email=user.email,
-                full_name=user.full_name,
-                role=membership.role,
-            )
+            _to_workspace_member_response(membership, user)
             for membership, user in members.items
         ],
         total=members.total,
@@ -139,6 +181,13 @@ async def list_workspace_members(
     "/{workspace_id}/members",
     response_model=WorkspaceMemberResponse,
     status_code=status.HTTP_201_CREATED,
+    summary="Add a member to the workspace",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Only the workspace owner can add members"},
+        404: {"description": "Workspace or user not found"},
+        409: {"description": "User is already a member or database conflict"},
+    },
 )
 async def add_workspace_member(
     workspace_id: WorkspaceId,
@@ -153,17 +202,19 @@ async def add_workspace_member(
         role=payload.role,
     )
 
-    return WorkspaceMemberResponse(
-        user_id=user.id,
-        email=user.email,
-        full_name=user.full_name,
-        role=membership.role,
-    )
+    return _to_workspace_member_response(membership, user)
 
 
 @router.patch(
     "/{workspace_id}/members/{user_id}",
     response_model=WorkspaceMemberResponse,
+    summary="Update a workspace member's role",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Only the workspace owner can update member roles"},
+        404: {"description": "Workspace or member not found"},
+        409: {"description": "Workspace owner is protected or database conflict"},
+    },
 )
 async def update_workspace_member_role(
     workspace_id: WorkspaceId,
@@ -179,17 +230,19 @@ async def update_workspace_member_role(
         role=payload.role,
     )
 
-    return WorkspaceMemberResponse(
-        user_id=user.id,
-        email=user.email,
-        full_name=user.full_name,
-        role=membership.role,
-    )
+    return _to_workspace_member_response(membership, user)
 
 
 @router.delete(
     "/{workspace_id}/members/{user_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a member from the workspace",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Only the workspace owner can remove members"},
+        404: {"description": "Workspace or member not found"},
+        409: {"description": "Workspace owner is protected or database conflict"},
+    },
 )
 async def remove_workspace_member(
     workspace_id: WorkspaceId,
