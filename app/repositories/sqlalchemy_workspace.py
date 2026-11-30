@@ -1,9 +1,11 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants.database import DEFAULT_PAGE, DEFAULT_PAGE_SIZE
 from app.domain.enums import WorkspaceRole
+from app.domain.pagination import PaginatedResult
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
@@ -42,13 +44,25 @@ class SQLAlchemyWorkspaceRepository(BaseRepository[Workspace]):
 
         return result.one_or_none()
 
-    async def list_for_user(
+    async def paginate_for_user(
         self,
         user_id: UUID,
         *,
-        offset: int = 0,
-        limit: int = 20,
-    ) -> list[Workspace]:
+        page: int = DEFAULT_PAGE,
+        limit: int = DEFAULT_PAGE_SIZE,
+    ) -> PaginatedResult[Workspace]:
+        count_statement = (
+            select(func.count())
+            .select_from(Workspace)
+            .join(
+                WorkspaceMember,
+                WorkspaceMember.workspace_id == Workspace.id,
+            )
+            .where(WorkspaceMember.user_id == user_id)
+        )
+
+        total = await self.session.scalar(count_statement)
+
         statement = (
             select(Workspace)
             .join(
@@ -57,13 +71,18 @@ class SQLAlchemyWorkspaceRepository(BaseRepository[Workspace]):
             )
             .where(WorkspaceMember.user_id == user_id)
             .order_by(Workspace.created_at.desc(), Workspace.id)
-            .offset(offset)
+            .offset((page - 1) * limit)
             .limit(limit)
         )
 
         result = await self.session.scalars(statement)
 
-        return list(result.all())
+        return PaginatedResult(
+            items=list(result.all()),
+            total=total or 0,
+            page=page,
+            limit=limit,
+        )
 
     async def get_membership(
         self,
@@ -79,20 +98,40 @@ class SQLAlchemyWorkspaceRepository(BaseRepository[Workspace]):
 
         return result.one_or_none()
 
-    async def list_members(
+    async def paginate_members(
         self,
         workspace_id: UUID,
-    ) -> list[tuple[WorkspaceMember, User]]:
+        *,
+        page: int = DEFAULT_PAGE,
+        limit: int = DEFAULT_PAGE_SIZE,
+    ) -> PaginatedResult[tuple[WorkspaceMember, User]]:
+        count_statement = (
+            select(func.count())
+            .select_from(WorkspaceMember)
+            .where(WorkspaceMember.workspace_id == workspace_id)
+        )
+
+        total = await self.session.scalar(count_statement)
+
         statement = (
             select(WorkspaceMember, User)
             .join(User, User.id == WorkspaceMember.user_id)
             .where(WorkspaceMember.workspace_id == workspace_id)
             .order_by(User.full_name, User.id)
+            .offset((page - 1) * limit)
+            .limit(limit)
         )
 
         result = await self.session.execute(statement)
 
-        return [(membership, user) for membership, user in result]
+        items = [(membership, user) for membership, user in result]
+
+        return PaginatedResult(
+            items=items,
+            total=total or 0,
+            page=page,
+            limit=limit,
+        )
 
     async def create_membership(
         self,

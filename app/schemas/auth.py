@@ -1,7 +1,6 @@
-
 from typing import Literal
 
-from pydantic import EmailStr, Field, field_validator
+from pydantic import Field, field_validator
 
 from app.constants.auth import (
     AUTH_PASSWORD_MAX_LENGTH,
@@ -9,10 +8,11 @@ from app.constants.auth import (
 )
 from app.constants.database import EMAIL_MAX_LENGTH, FULL_NAME_MAX_LENGTH
 from app.schemas.base import AuthInputSchema, BaseSchema
+from app.schemas.common import NormalizedEmail
 
 
 class RegisterRequest(AuthInputSchema):
-    email: EmailStr = Field(max_length=EMAIL_MAX_LENGTH)
+    email: NormalizedEmail = Field(max_length=EMAIL_MAX_LENGTH)
 
     full_name: str = Field(
         min_length=1,

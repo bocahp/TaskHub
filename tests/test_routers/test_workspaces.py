@@ -46,12 +46,13 @@ async def create_user(
     db_session: AsyncSession,
     *,
     full_name: str,
+    is_active: bool = True,
 ) -> User:
     user = User(
         email=f"{uuid4().hex}@example.com",
         full_name=full_name,
         hashed_password="test-password-hash",
-        is_active=True,
+        is_active=is_active,
     )
 
     db_session.add(user)
@@ -150,7 +151,14 @@ async def test_workspace_api_lifecycle_and_member_management(
     )
 
     assert list_response.status_code == 200
-    assert len(list_response.json()) == 1
+
+    workspace_list = list_response.json()
+
+    assert workspace_list["total"] == 1
+    assert workspace_list["page"] == 1
+    assert workspace_list["limit"] == 20
+    assert len(workspace_list["items"]) == 1
+    assert workspace_list["items"][0]["id"] == workspace_id
 
     update_response = await workspace_client.patch(
         f"/api/v1/workspaces/{workspace_id}",
@@ -177,7 +185,13 @@ async def test_workspace_api_lifecycle_and_member_management(
     )
 
     assert members_response.status_code == 200
-    assert len(members_response.json()) == 2
+
+    member_list = members_response.json()
+
+    assert member_list["total"] == 2
+    assert member_list["page"] == 1
+    assert member_list["limit"] == 20
+    assert len(member_list["items"]) == 2
 
     update_member_response = await workspace_client.patch(
         f"/api/v1/workspaces/{workspace_id}/members/{member_id}",
@@ -198,7 +212,11 @@ async def test_workspace_api_lifecycle_and_member_management(
     )
 
     assert members_response.status_code == 200
-    assert len(members_response.json()) == 1
+
+    member_list = members_response.json()
+
+    assert member_list["total"] == 1
+    assert len(member_list["items"]) == 1
 
     delete_response = await workspace_client.delete(
         f"/api/v1/workspaces/{workspace_id}",
@@ -290,3 +308,139 @@ async def test_workspace_viewer_cannot_manage_workspace(
     assert add_member_forbidden_response.status_code == 403
     assert update_member_forbidden_response.status_code == 403
     assert remove_member_forbidden_response.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_workspace_non_member_receives_same_not_found_response(
+    workspace_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(
+        db_session,
+        full_name="Workspace Owner",
+    )
+    outsider = await create_user(
+        db_session,
+        full_name="Workspace Outsider",
+    )
+
+    authenticate_as(owner.id)
+
+    create_response = await workspace_client.post(
+        "/api/v1/workspaces",
+        json={"name": "Private Workspace"},
+    )
+
+    assert create_response.status_code == 201
+
+    workspace_id = create_response.json()["id"]
+
+    authenticate_as(outsider.id)
+
+    existing_workspace_response = await workspace_client.get(
+        f"/api/v1/workspaces/{workspace_id}",
+    )
+
+    existing_members_response = await workspace_client.get(
+        f"/api/v1/workspaces/{workspace_id}/members",
+    )
+
+    missing_workspace_response = await workspace_client.get(
+        f"/api/v1/workspaces/{uuid4()}",
+    )
+
+    assert existing_workspace_response.status_code == 404
+    assert existing_members_response.status_code == 404
+    assert missing_workspace_response.status_code == 404
+
+    assert existing_workspace_response.json() == missing_workspace_response.json()
+
+    assert existing_members_response.json() == missing_workspace_response.json()
+
+
+@pytest.mark.anyio
+async def test_add_member_does_not_disclose_account_status(
+    workspace_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(
+        db_session,
+        full_name="Workspace Owner",
+    )
+
+    inactive_user = await create_user(
+        db_session,
+        full_name="Inactive User",
+        is_active=False,
+    )
+
+    inactive_user_email = inactive_user.email
+
+    authenticate_as(owner.id)
+
+    create_response = await workspace_client.post(
+        "/api/v1/workspaces",
+        json={"name": "Account Privacy Workspace"},
+    )
+
+    assert create_response.status_code == 201
+
+    workspace_id = create_response.json()["id"]
+
+    missing_user_response = await workspace_client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "missing@example.com"},
+    )
+
+    inactive_user_response = await workspace_client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": inactive_user_email},
+    )
+
+    assert missing_user_response.status_code == 404
+    assert inactive_user_response.status_code == 404
+
+    assert missing_user_response.json() == inactive_user_response.json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "?page=0",
+        "?limit=0",
+        "?limit=101",
+    ],
+)
+async def test_workspace_pagination_rejects_invalid_parameters(
+    workspace_client: AsyncClient,
+    query: str,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(
+        db_session,
+        full_name="Pagination Owner",
+    )
+
+    authenticate_as(owner.id)
+
+    workspace_response = await workspace_client.get(
+        f"/api/v1/workspaces{query}",
+    )
+
+    assert workspace_response.status_code == 422
+
+    create_response = await workspace_client.post(
+        "/api/v1/workspaces",
+        json={"name": "Pagination Workspace"},
+    )
+
+    assert create_response.status_code == 201
+
+    workspace_id = create_response.json()["id"]
+
+    members_response = await workspace_client.get(
+        f"/api/v1/workspaces/{workspace_id}/members{query}",
+    )
+
+    assert members_response.status_code == 422

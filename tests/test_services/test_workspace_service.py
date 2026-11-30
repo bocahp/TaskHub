@@ -1,6 +1,7 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -9,7 +10,14 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.domain.enums import WorkspaceRole
+from app.models.comment import Comment
+from app.models.label import Label
+from app.models.project import Project
+from app.models.task import Task
+from app.models.task_label import TaskLabel
 from app.models.user import User
+from app.models.workspace import Workspace
+from app.models.workspace_member import WorkspaceMember
 from app.repositories.sqlalchemy_user import SQLAlchemyUserRepository
 from app.repositories.sqlalchemy_workspace import (
     SQLAlchemyWorkspaceRepository,
@@ -107,10 +115,16 @@ async def test_list_workspaces_returns_only_user_memberships(
 
     workspaces = await service.list_workspaces(first_user_id)
 
-    assert len(workspaces) == 1
-    assert workspaces[0].id == first_workspace_id
+    assert len(workspaces.items) == 1
+    assert workspaces.total == 1
+    assert workspaces.page == 1
+    assert workspaces.limit == 20
+    assert workspaces.items[0].id == first_workspace_id
 
-    assert await service.list_workspaces(uuid4()) == []
+    empty_workspaces = await service.list_workspaces(uuid4())
+
+    assert empty_workspaces.items == []
+    assert empty_workspaces.total == 0
 
 
 @pytest.mark.anyio
@@ -149,11 +163,13 @@ async def test_workspace_access_requires_membership(
 
     assert member_workspace.id == workspace_id
 
-    with pytest.raises(ForbiddenException):
+    with pytest.raises(NotFoundException) as outsider_error:
         await service.get_workspace(workspace_id, outsider_id)
 
-    with pytest.raises(NotFoundException):
+    with pytest.raises(NotFoundException) as missing_error:
         await service.get_workspace(uuid4(), owner_id)
+
+    assert str(outsider_error.value) == str(missing_error.value)
 
 
 @pytest.mark.anyio
@@ -304,7 +320,7 @@ async def test_add_member_rejects_missing_and_inactive_users(
 
     workspace_id = workspace.id
 
-    with pytest.raises(NotFoundException):
+    with pytest.raises(NotFoundException) as missing_error:
         await service.add_member(
             workspace_id,
             owner_id,
@@ -312,13 +328,15 @@ async def test_add_member_rejects_missing_and_inactive_users(
             role=WorkspaceRole.VIEWER,
         )
 
-    with pytest.raises(ConflictException):
+    with pytest.raises(NotFoundException) as inactive_error:
         await service.add_member(
             workspace_id,
             owner_id,
             email=inactive_email,
             role=WorkspaceRole.VIEWER,
         )
+
+    assert missing_error.value.message == inactive_error.value.message
 
 
 @pytest.mark.anyio
@@ -521,3 +539,359 @@ async def test_delete_workspace_requires_owner(
 
     assert deleted_workspace is None
     assert deleted_owner_membership is None
+
+
+@pytest.mark.anyio
+async def test_workspace_owner_is_determined_by_workspace_owner_id(
+    db_session: AsyncSession,
+) -> None:
+    service, repository, _ = create_workspace_service(db_session)
+    owner = await create_user(db_session)
+
+    workspace = await service.create_workspace(
+        name="Owner Authority",
+        owner_id=owner.id,
+    )
+
+    owner_membership = await repository.get_membership(
+        workspace.id,
+        owner.id,
+    )
+    assert owner_membership is not None
+
+    owner_membership.role = WorkspaceRole.VIEWER
+    await db_session.flush()
+
+    updated_workspace = await service.update_workspace(
+        workspace.id,
+        owner.id,
+        name="Updated by Actual Owner",
+    )
+
+    assert updated_workspace.name == "Updated by Actual Owner"
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "update_workspace",
+        "delete_workspace",
+        "add_member",
+        "update_member_role",
+        "remove_member",
+    ],
+)
+@pytest.mark.anyio
+async def test_non_owner_is_rejected_before_workspace_row_lock(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    service, repository, _ = create_workspace_service(db_session)
+
+    owner = await create_user(db_session)
+    editor = await create_user(db_session)
+    target = await create_user(db_session)
+    new_member = await create_user(db_session)
+
+    workspace = await service.create_workspace(
+        name="Row Lock Security",
+        owner_id=owner.id,
+    )
+
+    await service.add_member(
+        workspace.id,
+        owner.id,
+        email=editor.email,
+        role=WorkspaceRole.EDITOR,
+    )
+
+    await service.add_member(
+        workspace.id,
+        owner.id,
+        email=target.email,
+        role=WorkspaceRole.VIEWER,
+    )
+
+    lock_calls = 0
+    original_get_by_id_for_update = repository.get_by_id_for_update
+
+    async def track_get_by_id_for_update(
+        workspace_id: UUID,
+    ) -> Workspace | None:
+        nonlocal lock_calls
+        lock_calls += 1
+        return await original_get_by_id_for_update(workspace_id)
+
+    monkeypatch.setattr(
+        repository,
+        "get_by_id_for_update",
+        track_get_by_id_for_update,
+    )
+
+    with pytest.raises(ForbiddenException):
+        if operation == "update_workspace":
+            await service.update_workspace(
+                workspace.id,
+                editor.id,
+                name="Unauthorized",
+            )
+        elif operation == "delete_workspace":
+            await service.delete_workspace(workspace.id, editor.id)
+        elif operation == "add_member":
+            await service.add_member(
+                workspace.id,
+                editor.id,
+                email=new_member.email,
+                role=WorkspaceRole.VIEWER,
+            )
+        elif operation == "update_member_role":
+            await service.update_member_role(
+                workspace.id,
+                editor.id,
+                target.id,
+                role=WorkspaceRole.EDITOR,
+            )
+        else:
+            await service.remove_member(
+                workspace.id,
+                editor.id,
+                target.id,
+            )
+
+    assert lock_calls == 0
+
+
+@pytest.mark.anyio
+async def test_delete_workspace_cascades_to_related_records(
+    db_session: AsyncSession,
+) -> None:
+    service, _, _ = create_workspace_service(db_session)
+
+    owner = await create_user(db_session)
+    member = await create_user(db_session)
+    unrelated_owner = await create_user(db_session)
+
+    owner_id = owner.id
+    member_email = member.email
+    unrelated_owner_id = unrelated_owner.id
+
+    workspace = await service.create_workspace(
+        name="Workspace To Delete",
+        owner_id=owner_id,
+    )
+    workspace_id = workspace.id
+
+    await service.add_member(
+        workspace_id,
+        owner_id,
+        email=member_email,
+        role=WorkspaceRole.VIEWER,
+    )
+
+    unrelated_workspace = await service.create_workspace(
+        name="Unrelated Workspace",
+        owner_id=unrelated_owner_id,
+    )
+    unrelated_workspace_id = unrelated_workspace.id
+
+    target_project = Project(
+        workspace_id=workspace_id,
+        name="Target Project",
+    )
+    unrelated_project = Project(
+        workspace_id=unrelated_workspace_id,
+        name="Unrelated Project",
+    )
+
+    db_session.add_all([target_project, unrelated_project])
+    await db_session.flush()
+
+    target_project_id = target_project.id
+    unrelated_project_id = unrelated_project.id
+
+    target_task = Task(
+        project_id=target_project_id,
+        created_by=owner_id,
+        title="Target Task",
+    )
+    unrelated_task = Task(
+        project_id=unrelated_project_id,
+        created_by=unrelated_owner_id,
+        title="Unrelated Task",
+    )
+
+    target_label = Label(
+        project_id=target_project_id,
+        name="Target Label",
+        color="#FF0000",
+    )
+    unrelated_label = Label(
+        project_id=unrelated_project_id,
+        name="Unrelated Label",
+        color="#00FF00",
+    )
+
+    db_session.add_all(
+        [
+            target_task,
+            unrelated_task,
+            target_label,
+            unrelated_label,
+        ]
+    )
+    await db_session.flush()
+
+    target_task_id = target_task.id
+    unrelated_task_id = unrelated_task.id
+    target_label_id = target_label.id
+    unrelated_label_id = unrelated_label.id
+
+    target_task_label = TaskLabel(
+        task_id=target_task_id,
+        label_id=target_label_id,
+    )
+    unrelated_task_label = TaskLabel(
+        task_id=unrelated_task_id,
+        label_id=unrelated_label_id,
+    )
+
+    target_comment = Comment(
+        task_id=target_task_id,
+        author_id=owner_id,
+        content="Comment belonging to target workspace",
+    )
+    unrelated_comment = Comment(
+        task_id=unrelated_task_id,
+        author_id=unrelated_owner_id,
+        content="Comment belonging to unrelated workspace",
+    )
+
+    db_session.add_all(
+        [
+            target_task_label,
+            unrelated_task_label,
+            target_comment,
+            unrelated_comment,
+        ]
+    )
+    await db_session.flush()
+
+    await service.delete_workspace(
+        workspace_id,
+        owner_id,
+    )
+
+    # Workspace and membership must be deleted.
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Workspace)
+            .where(Workspace.id == workspace_id)
+        )
+        == 0
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(WorkspaceMember)
+            .where(WorkspaceMember.workspace_id == workspace_id)
+        )
+        == 0
+    )
+
+    # Project and all descendants must be deleted.
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Project)
+            .where(Project.id == target_project_id)
+        )
+        == 0
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count()).select_from(Task).where(Task.id == target_task_id)
+        )
+        == 0
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count()).select_from(Label).where(Label.id == target_label_id)
+        )
+        == 0
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(TaskLabel)
+            .where(TaskLabel.task_id == target_task_id)
+        )
+        == 0
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Comment)
+            .where(Comment.task_id == target_task_id)
+        )
+        == 0
+    )
+
+    # Unrelated workspace and its data must remain.
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Workspace)
+            .where(Workspace.id == unrelated_workspace_id)
+        )
+        == 1
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Project)
+            .where(Project.id == unrelated_project_id)
+        )
+        == 1
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count()).select_from(Task).where(Task.id == unrelated_task_id)
+        )
+        == 1
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Label)
+            .where(Label.id == unrelated_label_id)
+        )
+        == 1
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(TaskLabel)
+            .where(TaskLabel.task_id == unrelated_task_id)
+        )
+        == 1
+    )
+
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(Comment)
+            .where(Comment.task_id == unrelated_task_id)
+        )
+        == 1
+    )

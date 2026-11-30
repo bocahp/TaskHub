@@ -37,7 +37,7 @@ def test_workspace_update_rejects_empty_name() -> None:
 
 def test_workspace_member_create_defaults_to_viewer() -> None:
     payload = WorkspaceMemberCreate(
-        email="member@example.com",
+        email="  Member@Example.COM  ",
     )
 
     assert payload.email == "member@example.com"

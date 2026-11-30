@@ -8,6 +8,7 @@ from app.constants.database import (
 )
 from app.domain.enums import WorkspaceRole
 from app.schemas.base import BaseSchema
+from app.schemas.common import NormalizedEmail
 
 
 class WorkspaceCreate(BaseSchema):
@@ -33,7 +34,7 @@ class WorkspaceResponse(BaseSchema):
 
 
 class WorkspaceMemberCreate(BaseSchema):
-    email: EmailStr = Field(max_length=EMAIL_MAX_LENGTH)
+    email: NormalizedEmail = Field(max_length=EMAIL_MAX_LENGTH)
     role: WorkspaceRole = WorkspaceRole.VIEWER
 
     @field_validator("role")
