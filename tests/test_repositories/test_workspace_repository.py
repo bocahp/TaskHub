@@ -350,3 +350,38 @@ async def test_paginate_workspace_members(
         "Alice",
         "Bob",
     }
+
+
+@pytest.mark.anyio
+async def test_get_membership_with_user(
+    db_session: AsyncSession,
+    task_context: tuple[UUID, UUID],
+) -> None:
+    project_id, user_id = task_context
+    repository = SQLAlchemyWorkspaceRepository(db_session)
+
+    project = await db_session.get(Project, project_id)
+
+    assert project is not None
+
+    result = await repository.get_membership_with_user(
+        project.workspace_id,
+        user_id,
+    )
+
+    assert result is not None
+
+    membership, user = result
+
+    assert membership.workspace_id == project.workspace_id
+    assert membership.user_id == user_id
+    assert membership.role == WorkspaceRole.OWNER
+    assert user.id == user_id
+    assert user.full_name == "Test User"
+
+    missing_result = await repository.get_membership_with_user(
+        project.workspace_id,
+        uuid4(),
+    )
+
+    assert missing_result is None

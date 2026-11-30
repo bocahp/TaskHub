@@ -24,14 +24,6 @@ class RegisterRequest(AuthInputSchema):
         max_length=AUTH_PASSWORD_MAX_LENGTH,
     )
 
-    @field_validator("email", mode="before")
-    @classmethod
-    def normalize_email(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.strip().lower()
-
-        return value
-
     @field_validator("full_name", mode="before")
     @classmethod
     def normalize_full_name(cls, value: object) -> object:

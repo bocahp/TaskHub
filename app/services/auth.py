@@ -15,6 +15,7 @@ from app.constants.messages import (
     INVALID_REFRESH_TOKEN,
 )
 from app.core.exceptions import ConflictException, UnauthorizedException
+from app.core.normalization import normalize_email
 from app.core.security import (
     DUMMY_PASSWORD_HASH,
     create_access_token,
@@ -62,7 +63,7 @@ class AuthService:
         full_name: str,
         password: str,
     ) -> User:
-        normalized_email = email.strip().lower()
+        normalized_email = normalize_email(email)
 
         existing_user = await self.user_repository.get_by_email(
             normalized_email,
@@ -102,7 +103,7 @@ class AuthService:
         password: str,
     ) -> tuple[str, str]:
         user = await self.user_repository.get_by_email(
-            email.strip().lower(),
+            normalize_email(email),
         )
 
         hashed_password = (

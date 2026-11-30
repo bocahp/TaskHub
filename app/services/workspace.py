@@ -20,6 +20,7 @@ from app.core.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from app.core.normalization import normalize_email
 from app.domain.enums import WorkspaceRole
 from app.domain.pagination import PaginatedResult
 from app.models.user import User
@@ -254,7 +255,7 @@ class SQLAlchemyWorkspaceService:
                 raise ConflictException(WORKSPACE_OWNER_PROTECTED)
 
             user = await self.user_repository.get_by_email(
-                email.strip().lower(),
+                normalize_email(email),
             )
 
             if user is None or not user.is_active:
@@ -298,21 +299,17 @@ class SQLAlchemyWorkspaceService:
             if target_user_id == workspace.owner_id:
                 raise ConflictException(WORKSPACE_OWNER_PROTECTED)
 
-            membership = await self.workspace_repository.get_membership(
-                workspace.id,
-                target_user_id,
+            membership_result = (
+                await self.workspace_repository.get_membership_with_user(
+                    workspace.id,
+                    target_user_id,
+                )
             )
 
-            if membership is None:
+            if membership_result is None:
                 raise NotFoundException(WORKSPACE_MEMBER_NOT_FOUND)
 
-            if membership.role == WorkspaceRole.OWNER:
-                raise ConflictException(WORKSPACE_OWNER_PROTECTED)
-
-            user = await self.user_repository.get_by_id(target_user_id)
-
-            if user is None:
-                raise NotFoundException(USER_NOT_FOUND)
+            membership, user = membership_result
 
             updated_membership = await self.workspace_repository.update_membership_role(
                 membership,

@@ -782,7 +782,6 @@ async def test_delete_workspace_cascades_to_related_records(
         owner_id,
     )
 
-    # Workspace and membership must be deleted.
     assert (
         await db_session.scalar(
             select(func.count())

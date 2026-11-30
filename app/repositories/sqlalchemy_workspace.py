@@ -98,6 +98,30 @@ class SQLAlchemyWorkspaceRepository(BaseRepository[Workspace]):
 
         return result.one_or_none()
 
+    async def get_membership_with_user(
+        self,
+        workspace_id: UUID,
+        user_id: UUID,
+    ) -> tuple[WorkspaceMember, User] | None:
+        statement = (
+            select(WorkspaceMember, User)
+            .join(User, User.id == WorkspaceMember.user_id)
+            .where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == user_id,
+            )
+        )
+
+        result = await self.session.execute(statement)
+        row = result.one_or_none()
+
+        if row is None:
+            return None
+
+        membership, user = row
+
+        return membership, user
+
     async def paginate_members(
         self,
         workspace_id: UUID,
