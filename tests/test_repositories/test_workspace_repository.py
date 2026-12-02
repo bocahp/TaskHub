@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.enums import WorkspaceRole
+from app.domain.pagination import PaginationParams
 from app.models.project import Project
 from app.models.user import User
 from app.repositories.sqlalchemy_workspace import (
@@ -51,16 +52,23 @@ async def test_list_workspaces_for_user(
 
     assert project is not None
 
-    workspaces = await repository.paginate_for_user(user_id)
+    pagination = PaginationParams(page=1, limit=20)
+
+    workspaces = await repository.paginate_for_user(
+        user_id,
+        pagination=pagination,
+    )
 
     assert len(workspaces.items) == 1
+    assert workspaces.items[0].id == project.workspace_id
     assert workspaces.total == 1
     assert workspaces.page == 1
     assert workspaces.limit == 20
-    assert workspaces.items[0].id == project.workspace_id
 
-    unrelated_workspaces = await repository.paginate_for_user(uuid4())
-
+    unrelated_workspaces = await repository.paginate_for_user(
+        uuid4(),
+        pagination=pagination,
+    )
     assert unrelated_workspaces.items == []
     assert unrelated_workspaces.total == 0
 
@@ -92,7 +100,10 @@ async def test_get_workspace_and_list_members(
     assert membership is not None
     assert membership.role == WorkspaceRole.OWNER
 
-    members = await repository.paginate_members(workspace.id)
+    members = await repository.paginate_members(
+        workspace.id,
+        pagination=PaginationParams(page=1, limit=20),
+    )
 
     assert len(members.items) == 1
     assert members.total == 1
@@ -209,26 +220,22 @@ async def test_paginate_workspaces_for_user(
 
     first_page = await repository.paginate_for_user(
         owner.id,
-        page=1,
-        limit=2,
+        pagination=PaginationParams(page=1, limit=2),
     )
 
     second_page = await repository.paginate_for_user(
         owner.id,
-        page=2,
-        limit=2,
+        pagination=PaginationParams(page=2, limit=2),
     )
 
     empty_page = await repository.paginate_for_user(
         owner.id,
-        page=3,
-        limit=2,
+        pagination=PaginationParams(page=3, limit=2),
     )
 
     all_workspaces = await repository.paginate_for_user(
         owner.id,
-        page=1,
-        limit=10,
+        pagination=PaginationParams(page=1, limit=10),
     )
 
     assert first_page.total == 3
@@ -297,26 +304,22 @@ async def test_paginate_workspace_members(
 
     first_page = await repository.paginate_members(
         workspace.id,
-        page=1,
-        limit=2,
+        pagination=PaginationParams(page=1, limit=2),
     )
 
     second_page = await repository.paginate_members(
         workspace.id,
-        page=2,
-        limit=2,
+        pagination=PaginationParams(page=2, limit=2),
     )
 
     empty_page = await repository.paginate_members(
         workspace.id,
-        page=3,
-        limit=2,
+        pagination=PaginationParams(page=3, limit=2),
     )
 
     all_members = await repository.paginate_members(
         workspace.id,
-        page=1,
-        limit=10,
+        pagination=PaginationParams(page=1, limit=10),
     )
 
     assert first_page.total == 3

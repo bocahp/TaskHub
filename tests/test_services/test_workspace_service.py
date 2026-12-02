@@ -10,6 +10,7 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.domain.enums import WorkspaceRole
+from app.domain.pagination import PaginationParams
 from app.models.comment import Comment
 from app.models.label import Label
 from app.models.project import Project
@@ -113,18 +114,26 @@ async def test_list_workspaces_returns_only_user_memberships(
         owner_id=second_user_id,
     )
 
-    workspaces = await service.list_workspaces(first_user_id)
+    pagination = PaginationParams(page=1, limit=20)
+
+    workspaces = await service.list_workspaces(
+        first_user_id,
+        pagination=pagination,
+    )
 
     assert len(workspaces.items) == 1
+    assert workspaces.items[0].id == first_workspace_id
     assert workspaces.total == 1
     assert workspaces.page == 1
     assert workspaces.limit == 20
-    assert workspaces.items[0].id == first_workspace_id
 
-    empty_workspaces = await service.list_workspaces(uuid4())
+    empty_result = await service.list_workspaces(
+        uuid4(),
+        pagination=pagination,
+    )
 
-    assert empty_workspaces.items == []
-    assert empty_workspaces.total == 0
+    assert empty_result.items == []
+    assert empty_result.total == 0
 
 
 @pytest.mark.anyio
@@ -169,7 +178,7 @@ async def test_workspace_access_requires_membership(
     with pytest.raises(NotFoundException) as missing_error:
         await service.get_workspace(uuid4(), owner_id)
 
-    assert str(outsider_error.value) == str(missing_error.value)
+    assert outsider_error.value.message == missing_error.value.message
 
 
 @pytest.mark.anyio

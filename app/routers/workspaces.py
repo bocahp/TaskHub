@@ -1,22 +1,18 @@
-from typing import Annotated
-from uuid import UUID
+from fastapi import APIRouter, Response, status
 
-from fastapi import APIRouter, Query, Response, status
-
-from app.constants.database import (
-    DEFAULT_PAGE,
-    DEFAULT_PAGE_SIZE,
-    MAX_PAGE_SIZE,
-)
 from app.dependencies.auth import CurrentUser
+from app.dependencies.ids import UserId, WorkspaceId
+from app.dependencies.pagination import PaginationDep
 from app.dependencies.workspace import WorkspaceServiceDep
+from app.domain.pagination import PaginatedResult
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
-from app.schemas.pagination import PaginatedResponse
 from app.schemas.workspace import (
     WorkspaceCreate,
+    WorkspaceListResponse,
     WorkspaceMemberCreate,
+    WorkspaceMemberListResponse,
     WorkspaceMemberResponse,
     WorkspaceMemberRoleUpdate,
     WorkspaceResponse,
@@ -64,7 +60,7 @@ async def create_workspace(
 
 @router.get(
     "",
-    response_model=PaginatedResponse[WorkspaceResponse],
+    response_model=WorkspaceListResponse,
     summary="List the current user's workspaces",
     responses={
         401: {"description": "Authentication required"},
@@ -73,22 +69,11 @@ async def create_workspace(
 async def list_workspaces(
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
-    page: Annotated[int, Query(ge=1)] = DEFAULT_PAGE,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-) -> PaginatedResponse[WorkspaceResponse]:
-    result = await service.list_workspaces(
+    pagination: PaginationDep,
+) -> PaginatedResult[Workspace]:
+    return await service.list_workspaces(
         current_user.id,
-        page=page,
-        limit=limit,
-    )
-
-    return PaginatedResponse[WorkspaceResponse](
-        items=[
-            WorkspaceResponse.model_validate(workspace) for workspace in result.items
-        ],
-        total=result.total,
-        page=result.page,
-        limit=result.limit,
+        pagination=pagination,
     )
 
 
@@ -102,7 +87,7 @@ async def list_workspaces(
     },
 )
 async def get_workspace(
-    workspace_id: UUID,
+    workspace_id: WorkspaceId,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
 ) -> Workspace:
@@ -124,7 +109,7 @@ async def get_workspace(
     },
 )
 async def update_workspace(
-    workspace_id: UUID,
+    workspace_id: WorkspaceId,
     payload: WorkspaceUpdate,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
@@ -148,7 +133,7 @@ async def update_workspace(
     },
 )
 async def delete_workspace(
-    workspace_id: UUID,
+    workspace_id: WorkspaceId,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
 ) -> Response:
@@ -162,7 +147,7 @@ async def delete_workspace(
 
 @router.get(
     "/{workspace_id}/members",
-    response_model=PaginatedResponse[WorkspaceMemberResponse],
+    response_model=WorkspaceMemberListResponse,
     summary="List workspace members",
     responses={
         401: {"description": "Authentication required"},
@@ -170,27 +155,25 @@ async def delete_workspace(
     },
 )
 async def list_workspace_members(
-    workspace_id: UUID,
+    workspace_id: WorkspaceId,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
-    page: Annotated[int, Query(ge=1)] = DEFAULT_PAGE,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-) -> PaginatedResponse[WorkspaceMemberResponse]:
-    result = await service.list_members(
+    pagination: PaginationDep,
+) -> WorkspaceMemberListResponse:
+    members = await service.list_members(
         workspace_id,
         current_user.id,
-        page=page,
-        limit=limit,
+        pagination=pagination,
     )
 
-    return PaginatedResponse[WorkspaceMemberResponse](
+    return WorkspaceMemberListResponse(
         items=[
             _to_workspace_member_response(membership, user)
-            for membership, user in result.items
+            for membership, user in members.items
         ],
-        total=result.total,
-        page=result.page,
-        limit=result.limit,
+        total=members.total,
+        page=members.page,
+        limit=members.limit,
     )
 
 
@@ -207,7 +190,7 @@ async def list_workspace_members(
     },
 )
 async def add_workspace_member(
-    workspace_id: UUID,
+    workspace_id: WorkspaceId,
     payload: WorkspaceMemberCreate,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
@@ -234,8 +217,8 @@ async def add_workspace_member(
     },
 )
 async def update_workspace_member_role(
-    workspace_id: UUID,
-    user_id: UUID,
+    workspace_id: WorkspaceId,
+    user_id: UserId,
     payload: WorkspaceMemberRoleUpdate,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
@@ -262,8 +245,8 @@ async def update_workspace_member_role(
     },
 )
 async def remove_workspace_member(
-    workspace_id: UUID,
-    user_id: UUID,
+    workspace_id: WorkspaceId,
+    user_id: UserId,
     current_user: CurrentUser,
     service: WorkspaceServiceDep,
 ) -> Response:

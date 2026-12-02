@@ -5,7 +5,6 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.constants.database import DEFAULT_PAGE, DEFAULT_PAGE_SIZE
 from app.constants.messages import (
     DATABASE_CONFLICT,
     USER_NOT_FOUND,
@@ -22,7 +21,7 @@ from app.core.exceptions import (
 )
 from app.core.normalization import normalize_email
 from app.domain.enums import WorkspaceRole
-from app.domain.pagination import PaginatedResult
+from app.domain.pagination import PaginatedResult, PaginationParams
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
@@ -161,13 +160,11 @@ class SQLAlchemyWorkspaceService:
         self,
         user_id: UUID,
         *,
-        page: int = DEFAULT_PAGE,
-        limit: int = DEFAULT_PAGE_SIZE,
+        pagination: PaginationParams,
     ) -> PaginatedResult[Workspace]:
         return await self.workspace_repository.paginate_for_user(
             user_id,
-            page=page,
-            limit=limit,
+            pagination=pagination,
         )
 
     async def get_workspace(
@@ -221,8 +218,7 @@ class SQLAlchemyWorkspaceService:
         workspace_id: UUID,
         user_id: UUID,
         *,
-        page: int = DEFAULT_PAGE,
-        limit: int = DEFAULT_PAGE_SIZE,
+        pagination: PaginationParams,
     ) -> PaginatedResult[tuple[WorkspaceMember, User]]:
         await self._require_membership(
             workspace_id,
@@ -233,8 +229,7 @@ class SQLAlchemyWorkspaceService:
 
         return await self.workspace_repository.paginate_members(
             workspace.id,
-            page=page,
-            limit=limit,
+            pagination=pagination,
         )
 
     async def add_member(
