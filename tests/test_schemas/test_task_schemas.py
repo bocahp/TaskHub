@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -20,7 +20,7 @@ def test_task_create_normalizes_title_and_uses_defaults() -> None:
 
 def test_task_create_accepts_optional_fields() -> None:
     assignee_id = uuid4()
-    due_date = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    due_date = datetime.now(UTC) + timedelta(days=2)
 
     payload = TaskCreate(
         title="Implement authentication",
@@ -61,7 +61,7 @@ def test_task_create_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         TaskCreate(
             title="New task",
-            created_by=str(uuid4()),
+            **{"unknown_field": "unexpected"},
         )
 
 
@@ -114,7 +114,7 @@ def test_task_update_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         TaskUpdate(
             title="Updated task",
-            created_by=uuid4(),
+            **{"unknown_field": "unexpected"},
         )
 
 
@@ -124,7 +124,7 @@ def test_task_response_validates_data() -> None:
     created_by = uuid4()
     assignee_id = uuid4()
     created_at = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
-    due_date = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    due_date = datetime.now(UTC) + timedelta(days=2)
 
     payload = TaskResponse(
         id=task_id,

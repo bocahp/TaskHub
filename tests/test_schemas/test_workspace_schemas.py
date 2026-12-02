@@ -70,7 +70,7 @@ def test_workspace_schemas_reject_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         WorkspaceCreate(
             name="Engineering",
-            owner_id=uuid4(),
+            **{"unknown_field": "unexpected"},
         )
 
 

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -398,6 +399,12 @@ async def test_task_api_can_update_assignee_and_due_date(
 ) -> None:
     project_id, owner_id = task_context
 
+    create_due_date = datetime.now(UTC) + timedelta(days=2)
+    update_due_date = datetime.now(UTC) + timedelta(days=5)
+
+    create_due_date_payload = create_due_date.isoformat().replace("+00:00", "Z")
+    update_due_date_payload = update_due_date.isoformat().replace("+00:00", "Z")
+
     project = await db_session.get(Project, project_id)
     assert project is not None
 
@@ -434,7 +441,7 @@ async def test_task_api_can_update_assignee_and_due_date(
         json={
             "title": "Task with assignee",
             "assignee_id": str(first_assignee_id),
-            "due_date": "2026-12-01T09:00:00Z",
+            "due_date": create_due_date_payload,
         },
     )
 
@@ -443,19 +450,29 @@ async def test_task_api_can_update_assignee_and_due_date(
     task_id = create_response.json()["id"]
 
     assert create_response.json()["assignee_id"] == str(first_assignee_id)
-    assert create_response.json()["due_date"].startswith("2026-12-01T09:00:00")
+
+    actual_create_due_date = datetime.fromisoformat(
+        create_response.json()["due_date"].replace("Z", "+00:00")
+    )
+
+    assert actual_create_due_date == create_due_date
 
     update_response = await task_client.patch(
         f"/api/v1/tasks/{task_id}",
         json={
             "assignee_id": str(second_assignee_id),
-            "due_date": "2026-12-05T12:30:00Z",
+            "due_date": update_due_date_payload,
         },
     )
 
     assert update_response.status_code == 200
     assert update_response.json()["assignee_id"] == str(second_assignee_id)
-    assert update_response.json()["due_date"].startswith("2026-12-05T12:30:00")
+
+    actual_update_due_date = datetime.fromisoformat(
+        update_response.json()["due_date"].replace("Z", "+00:00")
+    )
+
+    assert actual_update_due_date == update_due_date
 
     clear_response = await task_client.patch(
         f"/api/v1/tasks/{task_id}",

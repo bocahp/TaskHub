@@ -7,8 +7,10 @@ from fastapi.responses import JSONResponse
 from app.core.exceptions import AppException
 from app.db.session import engine
 from app.routers.auth import router as auth_router
+from app.routers.comments import router as comments_router
 from app.routers.database import router as database_router
 from app.routers.health import router as health_router
+from app.routers.labels import router as labels_router
 from app.routers.tasks import router as tasks_router
 from app.routers.users import router as users_router
 from app.routers.workspaces import router as workspaces_router
@@ -33,6 +35,8 @@ app.include_router(users_router)
 app.include_router(workspaces_router)
 app.include_router(tasks_router)
 app.include_router(database_router)
+app.include_router(labels_router)
+app.include_router(comments_router)
 
 
 @app.exception_handler(AppException)

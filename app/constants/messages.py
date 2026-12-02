@@ -26,3 +26,20 @@ PROJECT_ARCHIVED = "Cannot modify tasks in an archived project"
 TASK_ASSIGNEE_NOT_MEMBER = "The assignee must be a member of the project's workspace"
 
 DATABASE_UNAVAILABLE = "Database unavailable"
+
+LABEL_NOT_FOUND = "Label not found"
+LABEL_ALREADY_EXISTS = "A label with this name already exists in the project"
+LABEL_ALREADY_ASSIGNED = "Label is already assigned to this task"
+TASK_LABEL_NOT_FOUND = "Label is not assigned to this task"
+
+LABEL_MODIFICATION_FORBIDDEN = (
+    "You do not have permission to modify labels in this workspace"
+)
+
+TASK_LABEL_PROJECT_MISMATCH = "The label and task must belong to the same project"
+
+COMMENT_NOT_FOUND = "Comment not found"
+
+COMMENT_MODIFICATION_FORBIDDEN = "You do not have permission to modify this comment"
+
+COMMENT_PROJECT_ARCHIVED = "Cannot modify comments in an archived project"
