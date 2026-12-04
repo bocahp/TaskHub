@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.core.exceptions import AppException
+from app.db.redis import create_redis_client
 from app.db.session import engine
 from app.routers.auth import router as auth_router
 from app.routers.comments import router as comments_router
@@ -17,9 +18,17 @@ from app.routers.workspaces import router as workspaces_router
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await engine.dispose()
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    redis_client = create_redis_client()
+    application.state.redis = redis_client
+
+    try:
+        yield
+    finally:
+        try:
+            await redis_client.aclose()
+        finally:
+            await engine.dispose()
 
 
 app = FastAPI(

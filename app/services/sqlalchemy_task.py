@@ -1,8 +1,9 @@
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Mapping
 from datetime import datetime
 from typing import cast
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from app.constants.messages import (
@@ -33,11 +34,19 @@ from app.models.project import Project
 from app.models.task import Task
 from app.models.workspace_member import WorkspaceMember
 from app.repositories.sqlalchemy_task import SQLAlchemyTaskRepository
+from app.schemas.task import TaskListResponse, TaskResponse
+from app.schemas.task_query import TaskListQuery
+from app.services.task_cache import TaskCache
 
 
 class SQLAlchemyTaskService:
-    def __init__(self, repository: SQLAlchemyTaskRepository) -> None:
+    def __init__(
+        self,
+        repository: SQLAlchemyTaskRepository,
+        cache: TaskCache | None = None,
+    ) -> None:
         self.repository = repository
+        self.cache = cache
 
     async def _write[ResultT](
         self,
@@ -53,6 +62,10 @@ class SQLAlchemyTaskService:
         except Exception:
             await self.repository.session.rollback()
             raise
+
+    async def _invalidate_task_cache(self, project_id: UUID) -> None:
+        if self.cache is not None:
+            await self.cache.invalidate_project(project_id)
 
     async def _require_active_user(self, user_id: UUID) -> None:
         user = await self.repository.get_user(user_id)
@@ -158,9 +171,6 @@ class SQLAlchemyTaskService:
             if assignee_id is not None:
                 await self._validate_assignee(project_id, assignee_id)
 
-            if assignee_id is not None:
-                await self._validate_assignee(project_id, assignee_id)
-
             return await self.repository.create_task(
                 project_id=project_id,
                 created_by=current_user_id,
@@ -172,7 +182,11 @@ class SQLAlchemyTaskService:
                 due_date=due_date,
             )
 
-        return await self._write(operation())
+        task = await self._write(operation())
+
+        await self._invalidate_task_cache(project_id)
+
+        return task
 
     async def get_task(
         self,
@@ -202,10 +216,9 @@ class SQLAlchemyTaskService:
         pagination: PaginationParams,
         current_user_id: UUID,
         current_user_role: UserRole,
-        statuses: Sequence[TaskStatus] | None = None,
-        priorities: Sequence[TaskPriority] | None = None,
-        assignee_ids: Sequence[UUID] | None = None,
+        task_query: TaskListQuery | None = None,
     ) -> PaginatedResult[Task]:
+        # Always authorize before accessing Redis.
         project, membership = await self._get_project_access_context(
             project_id,
             current_user_id,
@@ -217,13 +230,77 @@ class SQLAlchemyTaskService:
             current_user_role,
         )
 
-        return await self.repository.paginate_by_project(
+        filters = task_query or TaskListQuery()
+
+        # Every parameter affecting the result must be part of the cache identity.
+        cache_identity = {
+            "user_id": str(current_user_id),
+            "user_role": current_user_role.value,
+            "query": filters.model_dump(mode="json"),
+            "page": pagination.page,
+            "limit": pagination.limit,
+        }
+
+        generation: str | None = None
+
+        # Try Redis cache first.
+        if self.cache is not None:
+            cached_payload, generation = await self.cache.get(
+                project_id,
+                cache_identity,
+            )
+
+            if cached_payload is not None:
+                try:
+                    cached_result = TaskListResponse.model_validate(
+                        cached_payload,
+                    )
+
+                    return PaginatedResult(
+                        items=[
+                            Task(**item.model_dump()) for item in cached_result.items
+                        ],
+                        total=cached_result.total,
+                        page=cached_result.page,
+                        limit=cached_result.limit,
+                    )
+
+                except ValidationError, TypeError, ValueError:
+                    # Invalid cache data must not break API requests.
+                    pass
+
+        # Cache miss or Redis unavailable: query PostgreSQL.
+        result = await self.repository.paginate_by_project(
             project_id,
             pagination=pagination,
-            statuses=statuses,
-            priorities=priorities,
-            assignee_ids=assignee_ids,
+            statuses=filters.statuses,
+            priorities=filters.priorities,
+            assignee_ids=filters.assignee_ids,
+            search=filters.search,
+            due_date_from=filters.due_date_from,
+            due_date_to=filters.due_date_to,
+            label_id=filters.label_id,
+            sort_by=filters.sort_by,
+            sort_order=filters.sort_order,
         )
+
+        # Cache the serialized response.
+        if self.cache is not None:
+            cache_payload = TaskListResponse(
+                items=[TaskResponse.model_validate(task) for task in result.items],
+                total=result.total,
+                page=result.page,
+                limit=result.limit,
+            ).model_dump(mode="json")
+
+            await self.cache.set(
+                project_id,
+                cache_identity,
+                generation,
+                cache_payload,
+            )
+
+        return result
 
     async def update_task(
         self,
@@ -281,7 +358,11 @@ class SQLAlchemyTaskService:
 
             return await self.repository.update(task)
 
-        return await self._write(operation())
+        task = await self._write(operation())
+
+        await self._invalidate_task_cache(task.project_id)
+
+        return task
 
     async def delete_task(
         self,
@@ -290,7 +371,7 @@ class SQLAlchemyTaskService:
         current_user_id: UUID,
         current_user_role: UserRole,
     ) -> None:
-        async def operation() -> None:
+        async def operation() -> UUID:
             task, project, membership = await self._get_task_access_context(
                 task_id,
                 current_user_id,
@@ -304,6 +385,12 @@ class SQLAlchemyTaskService:
                 not_found_message=TASK_NOT_FOUND,
             )
 
+            project_id = task.project_id
+
             await self.repository.delete(task)
 
-        await self._write(operation())
+            return project_id
+
+        project_id = await self._write(operation())
+
+        await self._invalidate_task_cache(project_id)

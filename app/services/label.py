@@ -30,11 +30,21 @@ from app.models.task import Task
 from app.models.task_label import TaskLabel
 from app.models.workspace_member import WorkspaceMember
 from app.repositories.sqlalchemy_label import SQLAlchemyLabelRepository
+from app.services.task_cache import TaskCache
 
 
 class SQLAlchemyLabelService:
-    def __init__(self, repository: SQLAlchemyLabelRepository) -> None:
+    def __init__(
+        self,
+        repository: SQLAlchemyLabelRepository,
+        cache: TaskCache | None = None,
+    ) -> None:
         self.repository = repository
+        self.cache = cache
+
+    async def _invalidate_task_cache(self, project_id: UUID) -> None:
+        if self.cache is not None:
+            await self.cache.invalidate_project(project_id)
 
     async def _write[ResultT](
         self,
@@ -229,7 +239,7 @@ class SQLAlchemyLabelService:
         current_user_id: UUID,
         current_user_role: UserRole,
     ) -> None:
-        async def operation() -> None:
+        async def operation() -> UUID:
             label, project, membership = await self._get_label_access_context(
                 label_id,
                 current_user_id,
@@ -243,9 +253,15 @@ class SQLAlchemyLabelService:
                 not_found_message=LABEL_NOT_FOUND,
             )
 
+            project_id = label.project_id
+
             await self.repository.delete(label)
 
-        await self._write(operation())
+            return project_id
+
+        project_id = await self._write(operation())
+
+        await self._invalidate_task_cache(project_id)
 
     async def list_task_labels(
         self,
@@ -276,7 +292,7 @@ class SQLAlchemyLabelService:
         current_user_id: UUID,
         current_user_role: UserRole,
     ) -> TaskLabel:
-        async def operation() -> TaskLabel:
+        async def operation() -> tuple[TaskLabel, UUID]:
             task, task_project, task_membership = await self._get_task_access_context(
                 task_id,
                 current_user_id,
@@ -320,12 +336,18 @@ class SQLAlchemyLabelService:
             if existing_task_label is not None:
                 raise ConflictException(LABEL_ALREADY_ASSIGNED)
 
-            return await self.repository.create_task_label(
+            task_label = await self.repository.create_task_label(
                 task.id,
                 label.id,
             )
 
-        return await self._write(operation())
+            return task_label, task.project_id
+
+        task_label, project_id = await self._write(operation())
+
+        await self._invalidate_task_cache(project_id)
+
+        return task_label
 
     async def unassign_label(
         self,
@@ -335,7 +357,7 @@ class SQLAlchemyLabelService:
         current_user_id: UUID,
         current_user_role: UserRole,
     ) -> None:
-        async def operation() -> None:
+        async def operation() -> UUID:
             task, task_project, task_membership = await self._get_task_access_context(
                 task_id,
                 current_user_id,
@@ -381,4 +403,8 @@ class SQLAlchemyLabelService:
 
             await self.repository.delete_task_label(task_label)
 
-        await self._write(operation())
+            return task.project_id
+
+        project_id = await self._write(operation())
+
+        await self._invalidate_task_cache(project_id)
