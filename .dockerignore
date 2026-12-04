@@ -1,0 +1,42 @@
+# Git
+.git
+.gitignore
+
+# Python virtual environments
+.venv
+venv
+
+# Python cache
+__pycache__
+*.py[cod]
+*.pyo
+*.pyd
+
+# Test and quality caches
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+.coverage.*
+htmlcov
+
+# Test source files
+tests
+
+# Build artifacts
+build
+dist
+*.egg-info
+taskhub.egg-info
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# IDE files
+.idea
+.vscode
+
+# Logs
+*.log
