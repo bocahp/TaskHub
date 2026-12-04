@@ -33,8 +33,56 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="TaskHub API",
-    description="Task Management API built with FastAPI",
+    summary="Workspace-based task management API",
+    description=(
+        "# TaskHub API\n\n"
+        "TaskHub is a task management system built with FastAPI. "
+        "It supports workspace-based collaboration, project task "
+        "management, labels, comments, authentication, and authorization.\n\n"
+        "## Authentication\n\n"
+        "Protected endpoints use OAuth2 Password Bearer authentication. "
+        "Use the `/api/v1/auth/login` endpoint to obtain an access token. "
+        "Enter your account email in the Swagger Authorize Username field.\n\n"
+        "## API documentation\n\n"
+        "Use the endpoints below to manage users, workspaces, projects, "
+        "tasks, labels, and comments."
+    ),
     version="0.1.0",
+    openapi_tags=[
+        {
+            "name": "Authentication",
+            "description": ("User registration, login, token refresh, and logout."),
+        },
+        {
+            "name": "Users",
+            "description": "User account and profile operations.",
+        },
+        {
+            "name": "Workspaces",
+            "description": ("Workspace management and workspace member operations."),
+        },
+        {
+            "name": "Tasks",
+            "description": (
+                "Create, assign, update, delete, search, filter, "
+                "and paginate project tasks."
+            ),
+        },
+        {
+            "name": "Labels",
+            "description": (
+                "Manage project labels and assign or remove labels from tasks."
+            ),
+        },
+        {
+            "name": "Comments",
+            "description": ("Create and manage comments associated with tasks."),
+        },
+        {
+            "name": "Health",
+            "description": ("Application health and database connectivity checks."),
+        },
+    ],
     lifespan=lifespan,
 )
 

@@ -209,6 +209,17 @@ class SQLAlchemyTaskService:
 
         return task
 
+    async def get_assignee_notification_details(
+        self,
+        user_id: UUID,
+    ) -> tuple[str, str] | None:
+        user = await self.repository.get_user(user_id)
+
+        if user is None or not user.is_active:
+            return None
+
+        return user.email, user.full_name
+
     async def list_tasks(
         self,
         project_id: UUID,
@@ -310,7 +321,23 @@ class SQLAlchemyTaskService:
         current_user_id: UUID,
         current_user_role: UserRole,
     ) -> Task:
-        async def operation() -> Task:
+        task, _ = await self.update_task_with_assignee_change(
+            task_id,
+            changes,
+            current_user_id=current_user_id,
+            current_user_role=current_user_role,
+        )
+        return task
+
+    async def update_task_with_assignee_change(
+        self,
+        task_id: UUID,
+        changes: Mapping[str, object],
+        *,
+        current_user_id: UUID,
+        current_user_role: UserRole,
+    ) -> tuple[Task, UUID | None]:
+        async def operation() -> tuple[Task, UUID | None]:
             task, project, membership = await self._get_task_access_context(
                 task_id,
                 current_user_id,
@@ -323,6 +350,8 @@ class SQLAlchemyTaskService:
                 write=True,
                 not_found_message=TASK_NOT_FOUND,
             )
+
+            previous_assignee_id = task.assignee_id
 
             if "assignee_id" in changes:
                 assignee_id = cast(UUID | None, changes["assignee_id"])
@@ -356,13 +385,15 @@ class SQLAlchemyTaskService:
                     changes["due_date"],
                 )
 
-            return await self.repository.update(task)
+            updated_task = await self.repository.update(task)
 
-        task = await self._write(operation())
+            return updated_task, previous_assignee_id
+
+        task, previous_assignee_id = await self._write(operation())
 
         await self._invalidate_task_cache(task.project_id)
 
-        return task
+        return task, previous_assignee_id
 
     async def delete_task(
         self,

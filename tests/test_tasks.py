@@ -12,6 +12,7 @@ from app.main import app
 from app.models.project import Project
 from app.models.user import User
 from app.models.workspace_member import WorkspaceMember
+from app.routers import tasks as task_router
 
 
 def authenticate_as(
@@ -659,3 +660,161 @@ async def test_task_list_rejects_invalid_query_parameters(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_creating_assigned_task_schedules_email(
+    task_client: AsyncClient,
+    db_session: AsyncSession,
+    task_context: tuple[UUID, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, owner_id = task_context
+
+    project = await db_session.get(Project, project_id)
+    assert project is not None
+
+    assignee = await create_user(
+        db_session,
+        full_name="Email Recipient",
+    )
+
+    await add_member(
+        db_session,
+        workspace_id=project.workspace_id,
+        user_id=assignee.id,
+        role=WorkspaceRole.VIEWER,
+    )
+
+    authenticate_as(owner_id)
+
+    notifications: list[dict[str, str]] = []
+
+    def fake_send_task_assignment_email(**kwargs: str) -> None:
+        notifications.append(kwargs)
+
+    monkeypatch.setattr(
+        task_router,
+        "send_task_assignment_email",
+        fake_send_task_assignment_email,
+    )
+
+    response = await task_client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        json={
+            "title": "Task with email notification",
+            "assignee_id": str(assignee.id),
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["assignee_id"] == str(assignee.id)
+
+    assert len(notifications) == 1
+
+    notification = notifications[0]
+
+    assert notification["recipient_email"] == assignee.email
+    assert notification["recipient_name"] == "Email Recipient"
+    assert notification["task_title"] == "Task with email notification"
+    assert notification["task_id"] == response.json()["id"]
+    assert notification["project_id"] == str(project_id)
+
+
+@pytest.mark.anyio
+async def test_task_assignment_email_only_sent_when_assignee_changes(
+    task_client: AsyncClient,
+    db_session: AsyncSession,
+    task_context: tuple[UUID, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, owner_id = task_context
+
+    project = await db_session.get(Project, project_id)
+    assert project is not None
+
+    first_assignee = await create_user(
+        db_session,
+        full_name="First Recipient",
+    )
+    second_assignee = await create_user(
+        db_session,
+        full_name="Second Recipient",
+    )
+
+    await add_member(
+        db_session,
+        workspace_id=project.workspace_id,
+        user_id=first_assignee.id,
+        role=WorkspaceRole.VIEWER,
+    )
+
+    await add_member(
+        db_session,
+        workspace_id=project.workspace_id,
+        user_id=second_assignee.id,
+        role=WorkspaceRole.EDITOR,
+    )
+
+    authenticate_as(owner_id)
+
+    notifications: list[dict[str, str]] = []
+
+    def fake_send_task_assignment_email(**kwargs: str) -> None:
+        notifications.append(kwargs)
+
+    monkeypatch.setattr(
+        task_router,
+        "send_task_assignment_email",
+        fake_send_task_assignment_email,
+    )
+
+    create_response = await task_client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        json={"title": "Assignment transition test"},
+    )
+
+    assert create_response.status_code == 201
+    assert notifications == []
+
+    task_id = create_response.json()["id"]
+    task_url = f"/api/v1/tasks/{task_id}"
+
+    # Assign the task to the first user.
+    first_response = await task_client.patch(
+        task_url,
+        json={"assignee_id": str(first_assignee.id)},
+    )
+
+    assert first_response.status_code == 200
+    assert len(notifications) == 1
+    assert notifications[0]["recipient_email"] == first_assignee.email
+
+    # Keeping the same assignee must not send another email.
+    same_response = await task_client.patch(
+        task_url,
+        json={"assignee_id": str(first_assignee.id)},
+    )
+
+    assert same_response.status_code == 200
+    assert len(notifications) == 1
+
+    # Changing the assignee sends an email to the new user.
+    second_response = await task_client.patch(
+        task_url,
+        json={"assignee_id": str(second_assignee.id)},
+    )
+
+    assert second_response.status_code == 200
+    assert len(notifications) == 2
+    assert notifications[1]["recipient_email"] == second_assignee.email
+
+    # Removing the assignee must not send an email.
+    clear_response = await task_client.patch(
+        task_url,
+        json={"assignee_id": None},
+    )
+
+    assert clear_response.status_code == 200
+    assert clear_response.json()["assignee_id"] is None
+    assert len(notifications) == 2

@@ -1,0 +1,121 @@
+name: taskhub
+
+x-app-environment: &app-environment
+  DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-taskhub_user}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@db:5432/${POSTGRES_DB:-taskhub_compose}"
+  JWT_SECRET_KEY: "${JWT_SECRET_KEY:?JWT_SECRET_KEY is required in .env}"
+  DEBUG: "${DEBUG:-false}"
+
+  REDIS_URL: "redis://redis:6379/0"
+  REDIS_CACHE_TTL_SECONDS: "${REDIS_CACHE_TTL_SECONDS:-60}"
+  REDIS_SOCKET_TIMEOUT_SECONDS: "${REDIS_SOCKET_TIMEOUT_SECONDS:-0.5}"
+
+  SMTP_HOST: "mailpit"
+  SMTP_PORT: "1025"
+  SMTP_FROM_EMAIL: "${SMTP_FROM_EMAIL:-notifications@taskhub.local}"
+  SMTP_USERNAME: ""
+  SMTP_PASSWORD: ""
+  SMTP_STARTTLS: "false"
+  SMTP_TIMEOUT_SECONDS: "5.0"
+
+services:
+  # ==========================================
+  # PostgreSQL database
+  # ==========================================
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-taskhub_compose}"
+      POSTGRES_USER: "${POSTGRES_USER:-taskhub_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}"
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ==========================================
+  # Redis cache
+  # ==========================================
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  # ==========================================
+  # Mailpit - local email testing
+  # ==========================================
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+
+  # ==========================================
+  # Database migrations
+  # ==========================================
+  migrate:
+    image: taskhub-api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ==========================================
+  # FastAPI application
+  # ==========================================
+  api:
+    image: taskhub-api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    environment: *app-environment
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:

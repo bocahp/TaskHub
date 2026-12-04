@@ -1,6 +1,7 @@
+import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 
 from app.dependencies.auth import CurrentUser
 from app.dependencies.ids import ProjectId, TaskId
@@ -10,10 +11,47 @@ from app.domain.pagination import PaginatedResult
 from app.models.task import Task
 from app.schemas.task import TaskCreate, TaskListResponse, TaskResponse, TaskUpdate
 from app.schemas.task_query import TaskListQuery
+from app.services.notification import send_task_assignment_email
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     tags=["Tasks"],
 )
+
+
+async def _schedule_assignment_notification(
+    background_tasks: BackgroundTasks,
+    service: TaskServiceDep,
+    task: Task,
+) -> None:
+    assignee_id = task.assignee_id
+
+    if assignee_id is None:
+        return
+
+    try:
+        recipient = await service.get_assignee_notification_details(assignee_id)
+    except Exception:
+        logger.exception(
+            "Could not prepare task-assignment notification for task_id=%s",
+            task.id,
+        )
+        return
+
+    if recipient is None:
+        return
+
+    recipient_email, recipient_name = recipient
+
+    background_tasks.add_task(
+        send_task_assignment_email,
+        recipient_email=recipient_email,
+        recipient_name=recipient_name,
+        task_title=task.title,
+        task_id=str(task.id),
+        project_id=str(task.project_id),
+    )
 
 
 @router.post(
@@ -26,8 +64,9 @@ async def create_task(
     payload: TaskCreate,
     current_user: CurrentUser,
     service: TaskServiceDep,
+    background_tasks: BackgroundTasks,
 ) -> Task:
-    return await service.create_task(
+    task = await service.create_task(
         project_id=project_id,
         current_user_id=current_user.id,
         current_user_role=current_user.role,
@@ -37,6 +76,14 @@ async def create_task(
         assignee_id=payload.assignee_id,
         due_date=payload.due_date,
     )
+
+    await _schedule_assignment_notification(
+        background_tasks,
+        service,
+        task,
+    )
+
+    return task
 
 
 @router.get(
@@ -84,15 +131,25 @@ async def update_task(
     payload: TaskUpdate,
     current_user: CurrentUser,
     service: TaskServiceDep,
+    background_tasks: BackgroundTasks,
 ) -> Task:
     changes = payload.model_dump(exclude_unset=True)
 
-    return await service.update_task(
+    task, previous_assignee_id = await service.update_task_with_assignee_change(
         task_id,
         changes,
         current_user_id=current_user.id,
         current_user_role=current_user.role,
     )
+
+    if task.assignee_id is not None and task.assignee_id != previous_assignee_id:
+        await _schedule_assignment_notification(
+            background_tasks,
+            service,
+            task,
+        )
+
+    return task
 
 
 @router.delete(
