@@ -1,15 +1,22 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.domain.enums import TaskPriority, TaskStatus
+from app.domain.enums import (
+    SortOrder,
+    TaskPriority,
+    TaskSortField,
+    TaskStatus,
+)
 from app.domain.pagination import PaginatedResult, PaginationParams
 from app.models.project import Project
 from app.models.task import Task
+from app.models.task_label import TaskLabel
 from app.models.user import User
 from app.models.workspace_member import WorkspaceMember
 from app.repositories.base import BaseRepository
@@ -142,6 +149,12 @@ class SQLAlchemyTaskRepository(BaseRepository[Task]):
         statuses: Sequence[TaskStatus] | None = None,
         priorities: Sequence[TaskPriority] | None = None,
         assignee_ids: Sequence[UUID] | None = None,
+        search: str | None = None,
+        due_date_from: datetime | None = None,
+        due_date_to: datetime | None = None,
+        label_id: UUID | None = None,
+        sort_by: TaskSortField = TaskSortField.CREATED_AT,
+        sort_order: SortOrder = SortOrder.DESC,
     ) -> PaginatedResult[Task]:
         filters: list[ColumnElement[bool]] = [
             Task.project_id == project_id,
@@ -156,10 +169,72 @@ class SQLAlchemyTaskRepository(BaseRepository[Task]):
         if assignee_ids is not None:
             filters.append(Task.assignee_id.in_(assignee_ids))
 
+        if search is not None:
+            escaped_search = (
+                search.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+            )
+            search_pattern = f"%{escaped_search}%"
+
+            filters.append(
+                Task.title.ilike(
+                    search_pattern,
+                    escape="\\",
+                )
+                | Task.description.ilike(
+                    search_pattern,
+                    escape="\\",
+                )
+            )
+
+        if due_date_from is not None:
+            filters.append(Task.due_date >= due_date_from)
+
+        if due_date_to is not None:
+            filters.append(Task.due_date <= due_date_to)
+
+        if label_id is not None:
+            label_exists = (
+                select(TaskLabel.task_id)
+                .where(
+                    TaskLabel.task_id == Task.id,
+                    TaskLabel.label_id == label_id,
+                )
+                .exists()
+            )
+            filters.append(label_exists)
+
+        sort_column: ColumnElement[Any]
+
+        if sort_by == TaskSortField.PRIORITY:
+            sort_column = case(
+                (Task.priority == TaskPriority.LOW, 1),
+                (Task.priority == TaskPriority.MEDIUM, 2),
+                (Task.priority == TaskPriority.HIGH, 3),
+                (Task.priority == TaskPriority.URGENT, 4),
+                else_=0,
+            )
+        else:
+            sort_column = cast(
+                ColumnElement[Any],
+                {
+                    TaskSortField.CREATED_AT: Task.created_at,
+                    TaskSortField.DUE_DATE: Task.due_date,
+                    TaskSortField.TITLE: Task.title,
+                }[sort_by],
+            )
+
+        if sort_order == SortOrder.ASC:
+            sort_expression = sort_column.asc()
+        else:
+            sort_expression = sort_column.desc()
+
+        if sort_by == TaskSortField.DUE_DATE:
+            sort_expression = sort_expression.nulls_last()
+
         return await self.paginate(
             pagination=pagination,
             order_by=(
-                Task.created_at.desc(),
+                sort_expression,
                 Task.id.asc(),
             ),
             filters=filters,

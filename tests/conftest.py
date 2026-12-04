@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
+from app.db.redis import create_redis_client
 from app.db.session import get_db
 from app.domain.enums import WorkspaceRole
 from app.main import app
@@ -51,6 +52,9 @@ async def task_client(
     db_session: AsyncSession,
 ) -> AsyncIterator[AsyncClient]:
     previous_overrides = app.dependency_overrides.copy()
+    redis_client = create_redis_client()
+
+    app.state.redis = redis_client
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         yield db_session
@@ -66,6 +70,7 @@ async def task_client(
         ) as test_client:
             yield test_client
     finally:
+        await redis_client.aclose()
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous_overrides)
 

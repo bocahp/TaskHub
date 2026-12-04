@@ -1,5 +1,4 @@
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import APIRouter, Query, Response, status
 
@@ -7,10 +6,10 @@ from app.dependencies.auth import CurrentUser
 from app.dependencies.ids import ProjectId, TaskId
 from app.dependencies.pagination import PaginationDep
 from app.dependencies.task import TaskServiceDep
-from app.domain.enums import TaskPriority, TaskStatus
 from app.domain.pagination import PaginatedResult
 from app.models.task import Task
 from app.schemas.task import TaskCreate, TaskListResponse, TaskResponse, TaskUpdate
+from app.schemas.task_query import TaskListQuery
 
 router = APIRouter(
     tags=["Tasks"],
@@ -49,24 +48,14 @@ async def list_tasks(
     current_user: CurrentUser,
     service: TaskServiceDep,
     pagination: PaginationDep,
-    statuses: Annotated[list[TaskStatus] | None, Query(alias="status")] = None,
-    priorities: Annotated[
-        list[TaskPriority] | None,
-        Query(alias="priority"),
-    ] = None,
-    assignee_ids: Annotated[
-        list[UUID] | None,
-        Query(alias="assignee_id"),
-    ] = None,
+    task_query: Annotated[TaskListQuery, Query()],
 ) -> PaginatedResult[Task]:
     return await service.list_tasks(
         project_id,
         pagination=pagination,
         current_user_id=current_user.id,
         current_user_role=current_user.role,
-        statuses=statuses,
-        priorities=priorities,
-        assignee_ids=assignee_ids,
+        task_query=task_query,
     )
 
 
